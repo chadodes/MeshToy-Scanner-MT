@@ -69,10 +69,10 @@
 // also keeps it linked. This is the ONLY occurrence of the full
 // marker string in the image.
 extern const char kMeshToyMarker[] __attribute__((used)) =
-    "meshtoy:meshtastic-scanner rev:0.1.0";
+    "meshtoy:meshtastic-scanner rev:0.1.1";
 
 // Firmware revision (this toy's own version, MeshToys catalog rev).
-#define FW_REV "0.1.0"
+#define FW_REV "0.1.1"
 static const char kToyId[] = "meshtastic-scanner";
 
 // ---- Pins ---------------------------------------------------------------
@@ -1934,6 +1934,10 @@ static void handleNoise()
 // ---- marketplace handlers -------------------------------------------------------
 static void handleToys()
 {
+  if (!settingsAuthed()) {
+    webServer.send(403, "application/json", "{\"error\":\"locked\"}");
+    return;
+  }
   if (gToyCount < 0) parseManifest();
   toysScan(false);
   String j = "{\"ok\":true";
@@ -2234,6 +2238,10 @@ static void handleFlashPage()
 
 static void handleFlashUploadDone()
 {
+  if (!settingsAuthed()) {
+    webServer.send(403, "application/json", "{\"error\":\"locked\"}");
+    return;
+  }
   const esp_partition_t *other = otherAppPartition();
   String slot = other ? String(other->label) : String("?");
   String h = flashPageHead();
@@ -2305,6 +2313,12 @@ h1 .thin{color:var(--lime)}
 #term .dimline{color:#2E9E57;text-shadow:none}
 #term a.maplink{color:#57B6FF;text-decoration:underline;text-underline-offset:3px;cursor:pointer;text-shadow:0 0 7px rgba(87,182,255,.45)}
 #term a.maplink:hover{color:#9AD4FF}
+.nfgraph{margin-top:10px}
+.nfgraph canvas{width:100%;height:64px;display:block;background:rgba(2,6,17,.55);border:1px solid rgba(143,163,200,.25);border-radius:8px}
+.nfbtns{display:flex;gap:6px;margin-top:6px;align-items:center}
+.nfbtns .lab2{font-size:.72rem;letter-spacing:.14em;color:#8FA3C8;text-transform:uppercase;margin-right:2px}
+.nfbtns button{background:transparent;border:1px solid rgba(143,163,200,.35);color:#8FA3C8;border-radius:20px;padding:2px 10px;font-size:.74rem;cursor:pointer}
+.nfbtns button.on{background:var(--lime);color:#0A1428;border-color:var(--lime);font-weight:700}
 .cursor{display:inline-block;width:9px;height:1.02em;background:var(--phos);vertical-align:text-bottom;animation:blink 1.06s steps(1) infinite;box-shadow:0 0 8px rgba(70,255,122,.6)}
 @keyframes blink{50%{opacity:0}}
 .pinbox{background:#050D24;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px 11px;width:140px;text-align:center;letter-spacing:.4em;font-size:1.15rem}
@@ -2336,6 +2350,7 @@ footer a{color:var(--cyan)}
 <div class="cardhead"><h2 id="pn1">Radio 1</h2><span class="freq" id="pf1">&mdash;</span></div>
 <div class="scanstate" id="st1">&mdash;</div>
 <div class="meter"><div class="row"><span class="name">Noise floor</span><span class="val" id="nf1">&mdash;</span></div><div class="bar"><i id="nfb1"></i></div></div>
+<div class="nfgraph"><canvas id="nfg1"></canvas><div class="nfbtns" id="nfbtns1"><span class="lab2">History</span><button data-h="1">1h</button><button data-h="6">6h</button><button data-h="12">12h</button><button data-h="24" class="on">24h</button></div></div>
 <p class="last" id="lp1">Last packet: &mdash;</p>
 <p class="ex" id="ex1"></p>
 <div class="pgrid" id="grid1"></div>
@@ -2344,6 +2359,7 @@ footer a{color:var(--cyan)}
 <div class="cardhead"><h2 id="pn2">Radio 2</h2><span class="freq" id="pf2">&mdash;</span></div>
 <div class="scanstate" id="st2">&mdash;</div>
 <div class="meter"><div class="row"><span class="name">Noise floor</span><span class="val" id="nf2">&mdash;</span></div><div class="bar"><i id="nfb2"></i></div></div>
+<div class="nfgraph"><canvas id="nfg2"></canvas><div class="nfbtns" id="nfbtns2"><span class="lab2">History</span><button data-h="1">1h</button><button data-h="6">6h</button><button data-h="12">12h</button><button data-h="24" class="on">24h</button></div></div>
 <p class="last" id="lp2">Last packet: &mdash;</p>
 <p class="ex" id="ex2"></p>
 <div class="pgrid" id="grid2"></div>
@@ -2396,7 +2412,7 @@ footer a{color:var(--cyan)}
 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px"><button id="essave" class="btn lime">Save &amp; continue</button>
 <button id="escancel" class="btn ghost">Cancel</button><span id="esmsg" class="ex"></span></div>
 </section>
-<section class="card">
+<section class="card" id="mpcard" style="display:none">
 <div class="cardhead"><h2>Marketplace</h2><span class="freq" style="font-size:.78rem;letter-spacing:.16em">MESHTOYS</span></div>
 <p class="ex" id="ownline"></p>
 <div style="margin:8px 0"><button id="ownbtn" class="btn lime" style="display:none">Update</button></div>
@@ -2407,7 +2423,7 @@ footer a{color:var(--cyan)}
 <p class="ex" style="margin-top:10px">Downloads are verified (size, SHA-256, image structure, identity marker) and written straight into the idle app slot; boot the new firmware with Switch above. Downloads need Settings unlocked.</p>
 </section>
 </div>
-<footer>Receive-only — this firmware never transmits &middot; firmware rev <span id="revV">&mdash;</span> &middot; JSON at <a href="/json">/json</a> &middot; manual flash at <a href="/flash">/flash</a> &middot; MeshToys by Chad Ringstrom 2026</footer>
+<footer>Receive-only — this firmware never transmits &middot; firmware rev <span id="revV">&mdash;</span> &middot; JSON at <a href="/json">/json</a><span id="flashlink" style="display:none"> &middot; manual flash at <a href="/flash">/flash</a></span> &middot; MeshToys by Chad Ringstrom 2026</footer>
 </div>
 <script>
 const $=function(id){return document.getElementById(id)};
@@ -2481,6 +2497,9 @@ async function stats(){
     const s=j.settings;
     $('lockview').style.display=s.locked?'':'none';
     $('setview').style.display=s.locked?'none':'';
+    $('mpcard').style.display=s.locked?'none':'';
+    $('flashlink').style.display=s.locked?'none':'';
+    if(s.locked) mpLoaded=false; else if(!mpLoaded){ mpLoaded=true; loadToys(); }
     const ls=$('lockstate'); ls.textContent=s.locked?'LOCKED':'UNLOCKED'; ls.style.color=s.locked?'':'var(--lime)';
     const sig=[s.dwellSec,s.holdSec,s.maxHoldSec,s.rxBoost1,s.rxBoost2].join('|');
     if(!s.locked&&sig!==setSig){ setSig=sig;
@@ -2561,9 +2580,9 @@ $('swbtn').onclick=function(){
   if(!confirm('Switch firmware now? The device reboots into the other firmware.')) return;
   withEscrow(doSwitch);
 };
-let mpTimer=null, gAutoSwitch=false;
+let mpTimer=null, gAutoSwitch=false, mpLoaded=false;
 function verNewer(a,b){ const pa=a.split('.'), pb=b.split('.'); for(let i=0;i<4;i++){ const x=parseInt(pa[i]||'0'), y=parseInt(pb[i]||'0'); if(x!==y) return x>y; } return false; }
-async function loadToys(){ try{ const j=await (await fetch('/toys')).json(); renderToys(j); }catch(e){} }
+async function loadToys(){ if(gLocked) return; try{ const j=await (await fetch('/toys')).json(); if(j.error==='locked'){ mpLoaded=false; return; } mpLoaded=true; renderToys(j); }catch(e){} }
 function renderToys(j){
   const info=$('mpinfo'), box=$('mptoys'); if(!info||!box) return;
   if(j.error) info.textContent='Catalog: '+j.error;
@@ -2611,6 +2630,48 @@ function renderToys(j){
 async function dlToy(id){ $('mpmsg').textContent='Starting download…'; try{ const r=await mpPost('/toy-download',{id:id}); if(r.ok){ if(!mpTimer) mpTimer=setInterval(loadToys,2000); loadToys(); } else $('mpmsg').textContent=r.error||'Could not start the download.'; }catch(e){ $('mpmsg').textContent='Request failed.'; } }
 $('mprefresh').onclick=async function(){ $('mpmsg').textContent='Fetching catalog…'; try{ const r=await mpPost('/toys-refresh',{}); if(r.ok){ $('mpmsg').textContent='Catalog refreshed.'; loadToys(); } else $('mpmsg').textContent=r.error||'Refresh failed.'; }catch(e){ $('mpmsg').textContent='Request failed (needs internet).'; } };
 stats(); traffic(); loadToys(); setInterval(stats,2000); setInterval(traffic,2500);
+// Noise floor history graphs (Multipass station rev 0.8.0; scanner 0.1.1)
+let nfRange={1:24,2:24}, nfFull={1:[],2:[]}, nfFetched=0;
+function drawNf(n){
+  const cv=$('nfg'+n); if(!cv) return;
+  const dpr=window.devicePixelRatio||1;
+  const w=cv.clientWidth, h=cv.clientHeight;
+  if(!w) return;
+  if(cv.width!==Math.round(w*dpr)){ cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr); }
+  const g=cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0);
+  g.clearRect(0,0,w,h);
+  const full=nfFull[n]||[];
+  const data=full.slice(-nfRange[n]*60);
+  let lo=-125, hi=-55;
+  data.forEach(v=>{ if(v!==null&&v!==undefined){ if(v-4<lo)lo=v-4; if(v+4>hi)hi=v+4; } });
+  g.strokeStyle='rgba(143,163,200,.18)'; g.fillStyle='rgba(143,163,200,.8)';
+  g.font='9px sans-serif'; g.lineWidth=1;
+  [-70,-90,-110].forEach(t=>{ if(t>lo&&t<hi){ const y=h-(t-lo)/(hi-lo)*h; g.beginPath(); g.moveTo(0,y); g.lineTo(w,y); g.stroke(); g.fillText(t+'',3,y-2); } });
+  if(data.length<2){ g.fillText('collecting...',8,14); return; }
+  const col = n===1 ? '#A9D92B' : '#2BB7C6';
+  g.beginPath();
+  let started=false;
+  data.forEach((v,i)=>{ if(v===null||v===undefined){ started=false; return; } const x=i/(data.length-1)*w, y=h-(v-lo)/(hi-lo)*h; if(!started){ g.moveTo(x,y); started=true; } else g.lineTo(x,y); });
+  g.strokeStyle=col; g.lineWidth=1.4; g.stroke();
+}
+function fetchNoise(){
+  const need=Math.max(nfRange[1],nfRange[2])*60;
+  fetch('/noise?n='+need).then(r=>r.json()).then(j=>{
+    nfFull={1:j.r1||[],2:j.r2||[]}; nfFetched=need;
+    drawNf(1); drawNf(2);
+  }).catch(()=>{});
+}
+[1,2].forEach(n=>{
+  const box=$('nfbtns'+n); if(!box) return;
+  box.querySelectorAll('button').forEach(b=>{
+    b.onclick=()=>{ nfRange[n]=parseInt(b.dataset.h,10);
+      box.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+      if(nfRange[n]*60>nfFetched) fetchNoise(); else drawNf(n); };
+  });
+});
+fetchNoise();
+setInterval(fetchNoise,30000);
+window.addEventListener('resize',()=>{ drawNf(1); drawNf(2); });
 </script>
 </body></html>
 )MPAGE";

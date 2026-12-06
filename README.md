@@ -1,6 +1,6 @@
 # Meshtastic Scanner — a MeshToys toy
 
-**Rev 0.1.0** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.0`
+**Rev 0.1.1** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.1`
 
 A **receive-only** scanning listener for the LilyGO T-LoRa Dual
 (ESP32-PICO-D4 + two LR1121 radios), forked from
@@ -18,12 +18,12 @@ Design spec: [SPEC.md](SPEC.md). Firmware project:
 
 | File | What |
 |---|---|
-| `meshtastic-scanner-v0.1.0-app.bin` | App image (1,251,776 B) — OTA / /flash / marketplace installs |
-| `meshtastic-scanner-v0.1.0.bin` | Factory image (1,317,312 B) — serial first install / recovery, web flasher |
+| `meshtastic-scanner-v0.1.1-app.bin` | App image (1,255,344 B) — OTA / /flash / marketplace installs |
+| `meshtastic-scanner-v0.1.1.bin` | Factory image (1,320,880 B) — serial first install / recovery, web flasher |
 
 SHA-256:
-- app: `49d481553d8d0acaa009d4708784a8c7601175c9d440eda3eadb3caf6ec258db`
-- factory: `1828b17b0ea9218eba2a1832bc6da0f5f0c86bc08c9e47d50fdfc50cbd222f24`
+- app: `f398cb07794b3c0ac0b2c1b213e33a6419f2e1888cbdc412b2fbebc08469ffd6`
+- factory: `d8ef4dc870c7454865a542ca2d5525ca94d7a2d13a54203eeb0b41071736b484`
 
 Partition profile `tlora-dual-1280` (partitions.bin MD5
 `a039c66cd3488176037b616b7595fe72` — identical to the Multipass
@@ -72,7 +72,10 @@ differ, so the radios never actually confuse them.
 
 - **Scanner cards (one per radio):** live state line
   (`SCANNING LongFast · next in 5 s` / `HOLD LongTurbo · 2:31 left`),
-  noise floor, last on-channel packet, and the 16-preset checkbox
+  noise floor, a **noise-floor history graph** under the meter
+  (1 h / 6 h / 12 h / 24 h windows, fed by the `/noise` 24 h
+  ring buffer — the Multipass station's graphs, same position),
+  last on-channel packet, and the 16-preset checkbox
   grid with per-preset stats (packets heard, last heard, last
   RSSI/SNR). Stats and the terminal are open on the LAN.
 - **Live Traffic terminal:** decoded messages tagged
@@ -86,7 +89,13 @@ differ, so the radios never actually confuse them.
   update callout with one-click Update, and the offline Switch to
   whatever firmware sits in the other app slot. These actions need
   Settings unlocked, and Switch/Update first check the WiFi
-  credential escrow (below).
+  credential escrow (below). **Since 0.1.1 the Marketplace card
+  (and the footer's /flash link) stay hidden until Settings are
+  unlocked**, and the marketplace/flash endpoints themselves
+  (`/toys`, `/toys-refresh`, `/toy-download`, `/switch`, `/flash`,
+  `/flash-upload`) refuse with `403 {"error":"locked"}` while
+  locked — the stats, terminal, `/json`, `/log` and `/noise` stay
+  open.
 
 All scanner settings and the WiFi credentials live in NVS
 namespace **`scanner`** (keys `wssid`/`wpass`, `en1`/`en2` masks,
@@ -138,6 +147,18 @@ white blink at boot.
 Not in v0.1.0 (SPEC Stage D / later): catalog listing + web-flasher
 manifest for this toy, transmitting of any kind, custom channels or
 non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
+
+## Changes in 0.1.1
+
+- **Noise-floor history graphs** in both Scanner cards, ported from
+  the Multipass station (in-card canvas under the noise meter,
+  1 h/6 h/12 h/24 h buttons, `/noise` ring-buffer feed, 30 s
+  refresh). The server-side history (1 sample/min, 24 h RAM ring)
+  was already present in 0.1.0; this rev adds the rendering.
+- **Marketplace hidden until unlock:** the Marketplace card and
+  the footer /flash link render only while Settings are unlocked,
+  and the marketplace/flash endpoints are PIN-gated server-side
+  (see Dashboard above).
 
 ## Building
 
