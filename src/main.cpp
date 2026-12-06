@@ -69,10 +69,10 @@
 // also keeps it linked. This is the ONLY occurrence of the full
 // marker string in the image.
 extern const char kMeshToyMarker[] __attribute__((used)) =
-    "meshtoy:meshtastic-scanner rev:0.1.1";
+    "meshtoy:meshtastic-scanner rev:0.1.2";
 
 // Firmware revision (this toy's own version, MeshToys catalog rev).
-#define FW_REV "0.1.1"
+#define FW_REV "0.1.2"
 static const char kToyId[] = "meshtastic-scanner";
 
 // ---- Pins ---------------------------------------------------------------
@@ -2429,7 +2429,7 @@ footer a{color:var(--cyan)}
 const $=function(id){return document.getElementById(id)};
 function clamp(v,a,b){return v<a?a:(v>b?b:v)}
 async function post(path,params){ const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(params).toString()}); return r.json(); }
-async function mpPost(u,o){ const fd=new FormData(); for(const k in o) fd.append(k,o[k]); const r=await fetch(u,{method:"POST",body:fd}); return r.json(); }
+async function mpPost(u,o){ const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o).toString()}); return r.json(); }
 let upBase=null, upBaseAt=0;
 function fmtUp(s){ const d=Math.floor(s/86400); const p=function(n){ return String(n).padStart(2,'0'); }; return d+'d '+p(Math.floor(s%86400/3600))+':'+p(Math.floor(s%3600/60))+':'+p(s%60); }
 setInterval(function(){ if(upBase===null) return; $('upV').textContent=fmtUp(upBase+Math.floor((Date.now()-upBaseAt)/1000)); },1000);
@@ -2571,9 +2571,29 @@ $('essave').onclick=async function(){
 $('escancel').onclick=function(){ $('escard').style.display='none'; gPending=null; };
 function doSwitch(){
   $('swmsg').textContent='Switching…';
-  mpPost('/switch',{}).then(function(r){
-    $('swmsg').textContent=r.ok?'Switching — device is rebooting.':(r.error||'Switch failed.');
-  }).catch(function(){ $('swmsg').textContent='Switching — device is rebooting.'; });
+  fetch('/json').then(function(r){ return r.json(); }).catch(function(){ return null; }).then(function(j0){
+    var sig0=j0?((j0.toy||j0.station||'')+'/'+(j0.rev||'')):'', up0=j0?(j0.uptimeSec||0):-1, t0=Date.now(), down=false, tries=0;
+    fetch('/switch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:''})
+    .then(function(r){ return r.text().then(function(t){ return {st:r.status,t:t}; }); })
+    .catch(function(){ return {st:0,t:''}; })
+    .then(function(res){
+      if(res.st===403){ $('swmsg').textContent='Switch refused — settings are locked. Unlock first.'; return; }
+      if(res.st>=400){ var m='Switch failed (HTTP '+res.st+').'; try{ m=JSON.parse(res.t).error||m; }catch(e){} $('swmsg').textContent=m; return; }
+      $('swmsg').textContent='Switch sent — waiting for the device to come back…';
+      var iv=setInterval(function(){
+        tries++;
+        fetch('/json').then(function(r){ return r.json(); }).then(function(j){
+          var sig=(j.toy||j.station||'')+'/'+(j.rev||''), el=Math.round((Date.now()-t0)/1000);
+          if(sig!==sig0 || (up0>=0 && j.uptimeSec<up0) || (down && j.uptimeSec<el+20)){
+            clearInterval(iv);
+            var nm=(j.toy||j.station||'the other firmware')+' rev '+(j.rev||'?'), cd=3;
+            $('swmsg').textContent='Switched — now running '+nm+'. Reloading in '+cd+'…';
+            var iv2=setInterval(function(){ cd--; if(cd<=0){ clearInterval(iv2); location.reload(); } else $('swmsg').textContent='Switched — now running '+nm+'. Reloading in '+cd+'…'; },1000);
+          } else if(tries>=12){ clearInterval(iv); $('swmsg').textContent='Still on this firmware — the switch did not take. Try again.'; }
+        }).catch(function(){ down=true; if(tries>=16){ clearInterval(iv); $('swmsg').textContent='The device did not come back — check it on the serial console.'; } });
+      },1500);
+    });
+  });
 }
 $('swbtn').onclick=function(){
   if(gLocked){ $('swmsg').textContent='Unlock Settings first.'; return; }
@@ -2628,7 +2648,7 @@ function renderToys(j){
     else if(dl.state==='done'){ if(gAutoSwitch){ gAutoSwitch=false; $('mpmsg').textContent='Update installed in the other slot — switching…'; doSwitch(); } else $('mpmsg').textContent='Downloaded, verified and installed in the other slot — use Switch above to boot it.'; } }
 }
 async function dlToy(id){ $('mpmsg').textContent='Starting download…'; try{ const r=await mpPost('/toy-download',{id:id}); if(r.ok){ if(!mpTimer) mpTimer=setInterval(loadToys,2000); loadToys(); } else $('mpmsg').textContent=r.error||'Could not start the download.'; }catch(e){ $('mpmsg').textContent='Request failed.'; } }
-$('mprefresh').onclick=async function(){ $('mpmsg').textContent='Fetching catalog…'; try{ const r=await mpPost('/toys-refresh',{}); if(r.ok){ $('mpmsg').textContent='Catalog refreshed.'; loadToys(); } else $('mpmsg').textContent=r.error||'Refresh failed.'; }catch(e){ $('mpmsg').textContent='Request failed (needs internet).'; } };
+$('mprefresh').onclick=async function(){ $('mpmsg').textContent='Fetching catalog…'; try{ const r=await mpPost('/toys-refresh',{}); if(r.ok){ $('mpmsg').textContent='Catalog refreshed.'; loadToys(); } else $('mpmsg').textContent=r.error||'Refresh failed.'; }catch(e){ $('mpmsg').textContent='Request failed — the device did not answer. Try again.'; } };
 stats(); traffic(); loadToys(); setInterval(stats,2000); setInterval(traffic,2500);
 // Noise floor history graphs (Multipass station rev 0.8.0; scanner 0.1.1)
 let nfRange={1:24,2:24}, nfFull={1:[],2:[]}, nfFetched=0;

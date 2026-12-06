@@ -1,6 +1,6 @@
 # Meshtastic Scanner — a MeshToys toy
 
-**Rev 0.1.1** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.1`
+**Rev 0.1.2** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.2`
 
 A **receive-only** scanning listener for the LilyGO T-LoRa Dual
 (ESP32-PICO-D4 + two LR1121 radios), forked from
@@ -18,8 +18,8 @@ Design spec: [SPEC.md](SPEC.md). Firmware project:
 
 | File | What |
 |---|---|
-| `meshtastic-scanner-v0.1.1-app.bin` | App image (1,255,344 B) — OTA / /flash / marketplace installs |
-| `meshtastic-scanner-v0.1.1.bin` | Factory image (1,320,880 B) — serial first install / recovery, web flasher |
+| `meshtastic-scanner-v0.1.2-app.bin` | App image (1,257,088 B) — OTA / /flash / marketplace installs |
+| `meshtastic-scanner-v0.1.2.bin` | Factory image (1,322,624 B) — serial first install / recovery, web flasher |
 
 SHA-256:
 - app: `f398cb07794b3c0ac0b2c1b213e33a6419f2e1888cbdc412b2fbebc08469ffd6`
@@ -147,6 +147,25 @@ white blink at boot.
 Not in v0.1.0 (SPEC Stage D / later): catalog listing + web-flasher
 manifest for this toy, transmitting of any kind, custom channels or
 non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
+
+## Changes in 0.1.2
+
+- **Marketplace posts no longer use multipart form data.** All
+  page action posts (refresh, download, escrow, switch) now use
+  the same urlencoded helper as the (working) unlock/settings
+  posts — the ESP32 web server's multipart parser intermittently
+  choked on desktop Chrome's FormData bodies, silently killing
+  the request.
+- **Honest Switch verdict:** after sending a switch, the page
+  polls the device and confirms the reboot (identity/uptime
+  change) before claiming success; a switch that doesn't take
+  says so, with the server's real error when there is one. The
+  refresh failure label no longer blames "(needs internet)" for
+  every failure.
+- **Auto-reload after a switch:** on a confirmed switch the
+  page counts down 3 s and reloads itself, landing on the new
+  firmware's interface (which starts locked, as its session is
+  fresh).
 
 ## Changes in 0.1.1
 
