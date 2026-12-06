@@ -1,0 +1,147 @@
+# Meshtastic Scanner — a MeshToys toy
+
+**Rev 0.1.0** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.0`
+
+A **receive-only** scanning listener for the LilyGO T-LoRa Dual
+(ESP32-PICO-D4 + two LR1121 radios), forked from
+MultiPassRelayStation-MT 0.11.3. Check the Meshtastic presets you
+want to watch; each radio hops between its own list, decodes
+default-channel traffic into a live terminal, and parks on a busy
+preset for a few minutes before resuming the scan. **It never
+transmits** — no relaying, no beacons, no acknowledgements, no node
+identity of its own.
+
+Design spec: [SPEC.md](SPEC.md). Firmware project:
+[firmware/](firmware/) (PlatformIO, `pio run`).
+
+## Deliverables
+
+| File | What |
+|---|---|
+| `meshtastic-scanner-v0.1.0-app.bin` | App image (1,251,776 B) — OTA / /flash / marketplace installs |
+| `meshtastic-scanner-v0.1.0.bin` | Factory image (1,317,312 B) — serial first install / recovery, web flasher |
+
+SHA-256:
+- app: `49d481553d8d0acaa009d4708784a8c7601175c9d440eda3eadb3caf6ec258db`
+- factory: `1828b17b0ea9218eba2a1832bc6da0f5f0c86bc08c9e47d50fdfc50cbd222f24`
+
+Partition profile `tlora-dual-1280` (partitions.bin MD5
+`a039c66cd3488176037b616b7595fe72` — identical to the Multipass
+stations, so the MeshToys switcher works across all of them).
+
+## Scanning behaviour
+
+- **Two radios, two scan lists.** Each radio has its own checked
+  list of the 16 Meshtastic presets and scans independently — one
+  radio holding on a busy channel never stops the other scanning.
+  Defaults: Radio 1 = LongFast only, Radio 2 = LongTurbo only.
+- **Dwell:** 8 s per preset while scanning (settings range 3–30 s).
+- **Hold:** any valid received packet (CRC ok) parks the radio on
+  the current preset for 180 s (range 30–1800 s). Every further
+  packet refreshes the hold; a continuous hold is capped at 600 s
+  (range 60–3600 s) from when it started, then scanning resumes.
+- **Decode:** each preset's default channel, AES-CTR with
+  Meshtastic's published default PSK — the MT station's terminal
+  decoder (texts, node names learned from nodeinfo, positions with
+  map links, telemetry summaries). Packets whose channel hash
+  (header byte 13) matches no known default channel still trigger
+  holds and appear as metadata-only terminal lines.
+- **Channel hashes are computed, not hardcoded**: Meshtastic's
+  `Channels::generateHash` — `xorHash(preset display name) XOR
+  xorHash(default PSK)` — for all 16 presets, printed on serial at
+  boot. Verified anchors: LongFast `0x08`, LongTurbo `0x76`.
+
+| Preset | Freq (MHz) | Hash | Preset | Freq (MHz) | Hash |
+|---|---|---|---|---|---|---|
+| LongFast | 906.875 | 0x08 | ShortSlow | 920.625 | 0x77 |
+| LongTurbo | 908.750 | 0x76 | ShortTurbo | 926.750 | 0x0E |
+| LongMod | 902.688 | 0x6E | LiteFast | 910.188 | 0x16 |
+| LongSlow | 905.312 | 0x0F | LiteSlow | 911.062 | 0x11 |
+| MediumFast | 913.125 | 0x1F | NarrowFast | 912.781 | 0x15 |
+| MediumSlow | 914.875 | 0x18 | NarrowSlow | 926.219 | 0x12 |
+| MediumTurbo | 925.250 | 0x61 | TinyFast | 926.593 | 0x08 |
+| ShortFast | 918.875 | 0x70 | TinySlow | 909.979 | 0x0F |
+
+Frequencies follow Meshtastic's US-region slot formula (as in the
+station); the boot log prints the authoritative table. Note the
+XOR-hash collisions (TinyFast = LongFast 0x08, TinySlow = LongSlow
+0x0F) — inherent to Meshtastic's 1-byte hash; the modem parameters
+differ, so the radios never actually confuse them.
+
+## Dashboard — http://meshtoy.local
+
+- **Scanner cards (one per radio):** live state line
+  (`SCANNING LongFast · next in 5 s` / `HOLD LongTurbo · 2:31 left`),
+  noise floor, last on-channel packet, and the 16-preset checkbox
+  grid with per-preset stats (packets heard, last heard, last
+  RSSI/SNR). Stats and the terminal are open on the LAN.
+- **Live Traffic terminal:** decoded messages tagged
+  `[R1 LongFast]` / `[R2 LongTurbo]`.
+- **Settings card** (4-digit code, default `1234`): dwell / hold /
+  max-hold seconds, per-radio RX boosted gain, optional new code.
+  The scan-list checkboxes are settings too — they only respond
+  while unlocked. **Everything applies live; no reboot.**
+- **Firmware Switch + Marketplace cards:** the MeshToys catalog
+  client with verified direct-to-slot downloads, the running-toy
+  update callout with one-click Update, and the offline Switch to
+  whatever firmware sits in the other app slot. These actions need
+  Settings unlocked, and Switch/Update first check the WiFi
+  credential escrow (below).
+
+All scanner settings and the WiFi credentials live in NVS
+namespace **`scanner`** (keys `wssid`/`wpass`, `en1`/`en2` masks,
+`dwell`/`hold`/`maxhold`, `rxbst1`/`rxbst2`, `setpin`). The
+`multipass` namespace is never used for the scanner's own settings.
+
+**Credential escrow (MeshToys SPEC §6.7):** on first boot with no
+creds of its own, the scanner adopts from the shared `meshtoy`
+escrow, then the legacy `multipass` (wssid/wpass), then
+`multipassmc` (ssid/pass) namespaces, saving into `scanner`. Once
+connected it mirrors its creds into the escrow (once per boot), so
+whatever firmware is switched in next can adopt them.
+
+## Serial console (115200 baud)
+
+| Key | Action |
+|---|---|
+| `s` | Print scan state + counters + per-preset heard counts |
+| `a` | Toggle ANSI colour (off by default) |
+| `w` | Set WiFi credentials (also mirrors them into the escrow) |
+| `p` | Reset the web settings code to 1234 |
+| `h` | Help |
+
+LED: blink count = radio (1 or 2), green = packet received; one
+white blink at boot.
+
+## Flash routes
+
+- **First install / recovery:** the factory bin over serial
+  (esptool at `0x0`), or the MeshToys web flasher at
+  meshtoys.shop/flash.html once this toy is catalogued there.
+- **App updates:** the dashboard **/flash** back-door page
+  (settings-code gated) writes an app image straight into the idle
+  slot; boot it with **Switch**.
+- **Marketplace:** once listed in `toys.json`, any MeshToys base
+  (stations, companion, this scanner) can download, verify and
+  install it over the air, fully offline after the download.
+
+## Scope of this rev (Stages A–C of the SPEC)
+
+- **A — scan engine:** per-radio preset lists, dwell/hold timers,
+  terminal output with `[Rn Preset]` tags, boot-time hash table.
+- **B — dashboard:** checkbox cards, live state, per-preset stats,
+  settings (dwell, hold, max-hold, RX boost) behind the PIN.
+- **C — MeshToys citizenship:** marketplace with direct-to-slot
+  downloads, §6.9 running-toy callout, §6.7 credential escrow,
+  §6.8 /flash page, `meshtoy.local` hostname, offline Switch.
+
+Not in v0.1.0 (SPEC Stage D / later): catalog listing + web-flasher
+manifest for this toy, transmitting of any kind, custom channels or
+non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
+
+## Building
+
+PlatformIO project in `firmware/` (in this repo: `platformio.ini` +
+`src/main.cpp` at the root). RadioLib 7.8.1 is vendored under
+`firmware/lib/` in the author's tree and is not redistributed here —
+place a copy of RadioLib 7.8.1 in `lib/` before building.
