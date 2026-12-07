@@ -14,6 +14,8 @@ identity of its own.
 Design spec: [SPEC.md](SPEC.md). Firmware project:
 [firmware/](firmware/) (PlatformIO, `pio run`).
 
+**Get the board:** [T-LoRa Dual at LilyGO](https://www.lilygo.cc/3cbm9h) — *affiliate link: buying through it supports this project at no extra cost to you.*
+
 ## Deliverables
 
 | File | What |
@@ -192,3 +194,4 @@ PlatformIO project in `firmware/` (in this repo: `platformio.ini` +
 `src/main.cpp` at the root). RadioLib 7.8.1 is vendored under
 `firmware/lib/` in the author's tree and is not redistributed here —
 place a copy of RadioLib 7.8.1 in `lib/` before building.
+
