@@ -1,6 +1,6 @@
 # Meshtastic Scanner — a MeshToys toy
 
-**Rev 0.1.2** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.2`
+**Rev 0.1.3** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.3`
 
 A **receive-only** scanning listener for the LilyGO T-LoRa Dual
 (ESP32-PICO-D4 + two LR1121 radios), forked from
@@ -18,8 +18,8 @@ Design spec: [SPEC.md](SPEC.md). Firmware project:
 
 | File | What |
 |---|---|
-| `meshtastic-scanner-v0.1.2-app.bin` | App image (1,257,088 B) — OTA / /flash / marketplace installs |
-| `meshtastic-scanner-v0.1.2.bin` | Factory image (1,322,624 B) — serial first install / recovery, web flasher |
+| `meshtastic-scanner-v0.1.3-app.bin` | App image (1,257,616 B) — OTA / /flash / marketplace installs |
+| `meshtastic-scanner-v0.1.3.bin` | Factory image (1,323,152 B) — serial first install / recovery, web flasher |
 
 SHA-256:
 - app: `f398cb07794b3c0ac0b2c1b213e33a6419f2e1888cbdc412b2fbebc08469ffd6`
@@ -147,6 +147,13 @@ white blink at boot.
 Not in v0.1.0 (SPEC Stage D / later): catalog listing + web-flasher
 manifest for this toy, transmitting of any kind, custom channels or
 non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
+
+## Changes in 0.1.3
+
+- **Launch button in the Marketplace:** a toy whose status is
+  "installed" now gets a lime Launch button beside Download
+  (same pattern as the stations): confirm, escrow check, and the
+  board reboots into it. The download-done message points at it.
 
 ## Changes in 0.1.2
 
