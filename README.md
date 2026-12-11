@@ -16,6 +16,8 @@ Design spec: [SPEC.md](SPEC.md). Firmware project:
 
 **Get the board:** [T-LoRa Dual at LilyGO](https://www.lilygo.cc/3cbm9h) — *affiliate link: buying through it supports this project at no extra cost to you.*
 
+**Board docs:** [LilyGO T-LoRa Dual wiki](https://wiki.lilygo.cc/products/t-lora-series/t-lora-dual/) — official pinout, specs, and schematic.
+
 ## Deliverables
 
 | File | What |
