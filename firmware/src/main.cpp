@@ -27,14 +27,16 @@
 
   Settings + WiFi credentials live in NVS namespace "scanner"
   (never "multipass"). WiFi credentials are runtime-set only
-  (serial 'w'), adopted on first boot from the MeshToys credential
+  (serial 'w' scan-and-pick, or Improv Wi-Fi serial provisioning),
+  adopted on first boot from the MeshToys credential
   escrow ("meshtoy" NVS) or the legacy station namespaces, and
   mirrored into the escrow once connected (MeshToys SPEC 6.7).
 
   Serial commands (115200 baud):
     s  print scan state + counters now
     a  toggle ANSI colour in the serial output (OFF by default)
-    w  set the WiFi credentials for the dashboard (stored in NVS)
+    w  WiFi setup for the dashboard: scan-and-pick (stored in NVS)
+       (Improv Wi-Fi serial provisioning also accepted)
     p  reset the web settings code to 1234
     h  print help
 
@@ -69,10 +71,10 @@
 // also keeps it linked. This is the ONLY occurrence of the full
 // marker string in the image.
 extern const char kMeshToyMarker[] __attribute__((used)) =
-    "meshtoy:meshtastic-scanner rev:0.1.3";
+    "meshtoy:meshtastic-scanner rev:0.1.4";
 
 // Firmware revision (this toy's own version, MeshToys catalog rev).
-#define FW_REV "0.1.3"
+#define FW_REV "0.1.4"
 static const char kToyId[] = "meshtastic-scanner";
 
 // ---- Pins ---------------------------------------------------------------
@@ -451,6 +453,17 @@ static void startRx(LR1121 &radio, void (*femRx)(), const char *name)
 static Preferences prefs;
 static String wifiSsid, wifiPass;
 static String settingsPin = "1234";
+// Improv Wi-Fi serial provisioning state (parser + RPC handlers are
+// below printHelp(), with the 'w' prompt; these flags are up here
+// because wifiService() and setup() touch them too). Hand-rolled
+// per https://www.improv-wifi.com/serial/ (no library), mirroring
+// the MeshCore scanner 0.1.3; credential save/restore follows the
+// Meshtastic station 0.12.7 (see improvService()).
+static bool improvProvisioning = false;
+static uint32_t improvProvStartMs = 0;
+static bool improvBootPending = false;
+static uint32_t improvBootDeadlineMs = 0;
+static String improvOldSsid, improvOldPass; // restore point, RAM only
 static char sessionToken[20] = "";
 static uint8_t pinFails = 0;
 static uint32_t pinLockoutUntil = 0;
@@ -2752,7 +2765,8 @@ static void wifiService()
       configTime(0, 0, "pool.ntp.org", "time.nist.gov");
       MDNS.begin("meshtoy");
       webRunning = true;
-      escrowMirrorOnce();
+      if (!improvProvisioning) // never mirror unproven Improv creds
+        escrowMirrorOnce();
       Serial.print(F("WiFi connected — dashboard at http://"));
       Serial.print(WiFi.localIP());
       Serial.println(F("/ (or http://meshtoy.local/)"));
@@ -2965,63 +2979,504 @@ static void printHelp()
 {
   Serial.println(F("commands: s = scan state + counters, "
                    "a = ANSI colour on/off, "
-                   "w = set WiFi credentials, "
+                   "w = WiFi setup (scan-and-pick), "
                    "p = reset web settings code to 1234, h = help"));
 }
 
-// Serial credential entry ('w'): two line prompts run as a state
-// machine, so the radios keep being serviced while typing. The
-// password is masked with '*' as it is typed. Saving also mirrors
-// the credentials into the MeshToys escrow (SPEC 6.7).
-static uint8_t wifiPrompt = 0;  // 0 idle, 1 = SSID line, 2 = password line
-static String wifiLineBuf;
-static String wifiNewSsid;
+// Persist wifiSsid/wifiPass to the scanner NVS + meshtoy escrow
+// (as 'w' always has; Improv calls this only once a connect works).
+static void wifiPersist()
+{
+  prefs.begin("scanner", false);
+  prefs.putString("wssid", wifiSsid);
+  prefs.putString("wpass", wifiPass);
+  prefs.end();
+  escrowWrite(wifiSsid, wifiPass);
+}
+
+// ---- WiFi scan (shared: 'w' pick list + Improv scan RPC) ---------------
+// Blocking scan (~seconds; LoRa RX flags wait), deduped by SSID
+// keeping the strongest AP, strongest first, capped at 15.
+// Hidden (empty-SSID) networks are skipped — pick them by typing
+// the SSID manually in the 'w' prompt. Mirrors the MeshCore
+// scanner 0.1.3, plus the Meshtastic station's link restore:
+// scanning drops any live link, so re-begin the current creds
+// (e.g. prompt cancelled, or an Improv scan while online).
+struct ScanNet {
+  char ssid[33];
+  int16_t rssi;
+  bool auth; // true = secured (anything but open)
+};
+static ScanNet scanNets[15];
+static uint8_t scanNetCount = 0;
+
+static void wifiScanCollect()
+{
+  scanNetCount = 0;
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks(false, false);
+  if (n > 0) {
+    for (int i = 0; i < n; i++) {
+      String ssid = WiFi.SSID(i);
+      if (ssid.length() == 0)
+        continue;
+      if (ssid.length() > 32)
+        ssid = ssid.substring(0, 32);
+      int16_t rssi = (int16_t)WiFi.RSSI(i);
+      bool auth = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+      int slot = -1;
+      for (int j = 0; j < scanNetCount; j++)
+        if (ssid == scanNets[j].ssid) {
+          slot = j;
+          break;
+        }
+      if (slot >= 0) {
+        if (rssi > scanNets[slot].rssi) {
+          scanNets[slot].rssi = rssi;
+          scanNets[slot].auth = auth;
+        }
+        continue;
+      }
+      if (scanNetCount < 15) {
+        slot = scanNetCount++;
+      } else {
+        slot = 0; // weakest entry; replace only if this AP is stronger
+        for (int j = 1; j < scanNetCount; j++)
+          if (scanNets[j].rssi < scanNets[slot].rssi)
+            slot = j;
+        if (rssi <= scanNets[slot].rssi)
+          continue;
+      }
+      ssid.toCharArray(scanNets[slot].ssid, sizeof(scanNets[slot].ssid));
+      scanNets[slot].rssi = rssi;
+      scanNets[slot].auth = auth;
+    }
+    WiFi.scanDelete();
+    for (int i = 0; i + 1 < scanNetCount; i++)
+      for (int j = i + 1; j < scanNetCount; j++)
+        if (scanNets[j].rssi > scanNets[i].rssi) {
+          ScanNet t = scanNets[i];
+          scanNets[i] = scanNets[j];
+          scanNets[j] = t;
+        }
+  } else if (n == 0) {
+    WiFi.scanDelete();
+  }
+  if (wifiSsid.length() && WiFi.status() != WL_CONNECTED)
+    wifiBegin(); // scanning dropped the link; restore it
+}
+
+// ---- Serial line prompt (WiFi 'w': scan-and-pick) -----------------------
+// 'w' scans and lists networks; enter a number to pick, type an
+// SSID manually (hidden networks, or when the scan found none),
+// or empty to cancel. Line steps do not echo; the password step
+// echoes '*'. Lines end on CR or LF (miniterm CRLF: the paired
+// second char is swallowed, CR is never required). The radios
+// keep being serviced while typing (state machine, not blocking).
+// Saving also mirrors the credentials into the MeshToys escrow.
+static uint8_t wifiPrompt = 0; // 1 = pick/SSID, 2 = password
+static String promptLine;
+static String npSsid;
+static char promptSwallow = 0; // paired terminator char to ignore
 
 static void wifiPromptStart()
 {
+  if (improvProvisioning) {
+    Serial.println(F("Improv provisioning in progress - try 'w' again "
+                     "shortly"));
+    return;
+  }
+  Serial.println(F("\nScanning for WiFi networks..."));
+  wifiScanCollect();
   wifiPrompt = 1;
-  wifiLineBuf = "";
-  Serial.println(F("Set WiFi credentials (stored in NVS; used only "
-                   "for the dashboard)."));
-  Serial.print(F("SSID: "));
+  promptLine = "";
+  promptSwallow = 0;
+  if (scanNetCount == 0) {
+    Serial.println(F("No networks found."));
+    Serial.print(F("SSID (empty to cancel): "));
+    return;
+  }
+  for (int i = 0; i < scanNetCount; i++) {
+    Serial.print(F(" "));
+    if (i + 1 < 10)
+      Serial.print(' ');
+    Serial.print(i + 1);
+    Serial.print(F(") "));
+    Serial.print(scanNets[i].ssid);
+    Serial.print(F("  "));
+    Serial.print(scanNets[i].rssi);
+    Serial.print(F(" dBm  "));
+    Serial.println(scanNets[i].auth ? F("secured") : F("open"));
+  }
+  Serial.print(F("Enter number, type an SSID, or empty to cancel: "));
+}
+// returns true when the char completed a line
+static bool promptLineChar(char ch, bool star)
+{
+  if (promptSwallow) {
+    char sw = promptSwallow;
+    promptSwallow = 0;
+    if (ch == sw)
+      return false; // second half of a CRLF / LFCR pair
+  }
+  if (ch == '\r' || ch == '\n') {
+    promptSwallow = (ch == '\r') ? '\n' : '\r';
+    Serial.println();
+    return true;
+  }
+  if (ch == 0x08 || ch == 0x7f) {
+    if (promptLine.length())
+      promptLine.remove(promptLine.length() - 1);
+    return false;
+  }
+  if (promptLine.length() < 64) // SSID max 32, WPA passphrase max 63
+    promptLine += ch;
+  if (star)
+    Serial.print('*');
+  return false;
 }
 
-// Returns true when the character was consumed by the prompt.
-static bool wifiPromptChar(char ch)
+static void wifiPromptChar(char ch)
 {
-  if (wifiPrompt == 0)
-    return false;
-  if (ch == '\r')
-    return true;
-  if (ch != '\n') {
-    wifiLineBuf += ch;
-    if (wifiPrompt == 2)
-      Serial.print('*');
-    return true;
-  }
+  bool star = (wifiPrompt == 2);
+  if (!promptLineChar(ch, star))
+    return;
   if (wifiPrompt == 1) {
-    wifiNewSsid = wifiLineBuf;
-    wifiLineBuf = "";
+    String line = promptLine;
+    promptLine = "";
+    if (line.length() == 0) {
+      wifiPrompt = 0;
+      promptSwallow = 0;
+      Serial.println(F("WiFi setup cancelled."));
+      return; // scan already restored any dropped link
+    }
+    bool allDigits = true;
+    for (size_t i = 0; i < line.length(); i++)
+      if (line[i] < '0' || line[i] > '9')
+        allDigits = false;
+    if (allDigits && scanNetCount > 0) {
+      long pick = line.toInt();
+      if (pick < 1 || pick > scanNetCount) {
+        Serial.print(F("No network #"));
+        Serial.print(pick);
+        Serial.print(F(" - enter 1-"));
+        Serial.print(scanNetCount);
+        Serial.print(F(", type an SSID, or empty to cancel: "));
+        return; // stay on the pick step
+      }
+      npSsid = scanNets[pick - 1].ssid;
+    } else {
+      npSsid = line; // manual SSID (also the 0-networks fallback)
+    }
     wifiPrompt = 2;
-    Serial.println();
+    Serial.print(F("SSID: "));
+    Serial.println(npSsid);
     Serial.print(F("Password: "));
-    return true;
+    return;
   }
-  Serial.println();
+  wifiSsid = npSsid;
+  wifiPass = promptLine;
+  promptLine = "";
   wifiPrompt = 0;
-  prefs.begin("scanner", false);
-  prefs.putString("wssid", wifiNewSsid);
-  prefs.putString("wpass", wifiLineBuf);
-  prefs.end();
-  wifiSsid = wifiNewSsid;
-  wifiPass = wifiLineBuf;
-  escrowWrite(wifiSsid, wifiPass);
-  wifiLineBuf = "";
+  promptSwallow = 0;
+  improvProvisioning = false; // serial setup supersedes any Improv attempt
+  improvOldSsid = "";
+  improvOldPass = "";
+  wifiPersist();
   Serial.print(F("Saved. Connecting to "));
   Serial.println(wifiSsid);
   WiFi.disconnect();
+  webRunning = false;
   wifiBegin();
-  return true;
+}
+
+// One non-Improv serial byte: prompt input or a single-char command.
+static void serialDispatch(char ch)
+{
+  if (wifiPrompt) {
+    wifiPromptChar(ch);
+  } else if (ch == 's') {
+    printStats();
+  } else if (ch == 'a') {
+    colorOn = !colorOn;
+    Serial.print(F("ANSI colour "));
+    Serial.println(colorOn ? F("ON") : F("OFF"));
+  } else if (ch == 'w') {
+    wifiPromptStart();
+  } else if (ch == 'p') {
+    prefs.begin("scanner", false);
+    prefs.putString("setpin", "1234");
+    prefs.end();
+    settingsPin = "1234";
+    sessionToken[0] = 0;
+    Serial.println(F("Web settings code reset to 1234; "
+                     "web sessions locked."));
+  } else if (ch == 'h') {
+    printHelp();
+  }
+}
+
+// ---- Improv Wi-Fi serial (https://www.improv-wifi.com/serial/) ----------
+// Packet: "IMPROV" + version 0x01 + type + length + data + checksum
+// (sum of all preceding bytes & 0xFF). Types: 0x01 current state,
+// 0x02 error state, 0x03 RPC command (client->device), 0x04 RPC
+// result. The parser scans RX for the header; every non-Improv byte
+// reaches serialDispatch() unchanged and in order, so the single-
+// char commands and the 'w' prompt keep working on the same wire.
+// Credentials are never echoed to the log. (MeshCore scanner 0.1.3,
+// live-verified via the meshtoys.shop flasher.)
+static void improvSendPacket(uint8_t type, const uint8_t *data, uint8_t len)
+{
+  uint8_t hdr[9] = {'I', 'M', 'P', 'R', 'O', 'V', 0x01, type, len};
+  uint8_t sum = 0;
+  for (int i = 0; i < 9; i++)
+    sum += hdr[i];
+  for (int i = 0; i < len; i++)
+    sum += data[i];
+  Serial.write(hdr, 9);
+  if (len)
+    Serial.write(data, len);
+  Serial.write(&sum, 1);
+}
+static void improvSendState(uint8_t s) { improvSendPacket(0x01, &s, 1); }
+static void improvSendError(uint8_t e) { improvSendPacket(0x02, &e, 1); }
+// 0x02 ready, 0x03 provisioning, 0x04 provisioned (0x00 stopped is
+// never sent: this device always accepts provisioning).
+static uint8_t improvCurrentState()
+{
+  if (improvProvisioning)
+    return 0x03;
+  if (WiFi.status() == WL_CONNECTED)
+    return 0x04;
+  return 0x02;
+}
+// RPC result data: command, data length, length-prefixed strings.
+static void improvSendResult(uint8_t cmd, const char *const *strs,
+                             uint8_t count)
+{
+  static uint8_t buf[192];
+  uint8_t pos = 0;
+  buf[pos++] = cmd;
+  buf[pos++] = 0; // data length, filled in below
+  for (int i = 0; i < count; i++) {
+    uint8_t l = (uint8_t)strlen(strs[i]);
+    if (pos + 1 + l > sizeof(buf))
+      return;
+    buf[pos++] = l;
+    memcpy(buf + pos, strs[i], l);
+    pos += l;
+  }
+  buf[1] = pos - 2;
+  improvSendPacket(0x04, buf, pos);
+}
+static void improvSendUrlResult()
+{
+  char url[32];
+  snprintf(url, sizeof(url), "http://%s/",
+           WiFi.localIP().toString().c_str());
+  const char *strs[] = {url};
+  improvSendResult(0x01, strs, 1);
+}
+
+static void improvHandleRpc(uint8_t cmd, const uint8_t *data, uint8_t len)
+{
+  switch (cmd) {
+  case 0x01: { // send Wi-Fi settings: ssid_len, ssid, pass_len, pass
+    if (len < 2 || data[0] < 1 || data[0] > 32 ||
+        len < 2 + data[0] || data[1 + data[0]] > 63 ||
+        len != 2 + data[0] + data[1 + data[0]]) {
+      improvSendError(0x01); // invalid RPC
+      return;
+    }
+    String ssid, pass;
+    for (int i = 0; i < data[0]; i++)
+      ssid += (char)data[1 + i];
+    for (int i = 0; i < data[1 + data[0]]; i++)
+      pass += (char)data[2 + data[0] + i];
+    wifiPrompt = 0; // provisioning supersedes a half-typed 'w' prompt
+    promptSwallow = 0;
+    if (!improvProvisioning) { // keep the true restore point on a retry
+      improvOldSsid = wifiSsid;
+      improvOldPass = wifiPass;
+    }
+    improvSendState(0x03); // provisioning, before the connect attempt
+    // RAM only for now: saved (NVS + escrow) only after a successful
+    // connect, previous creds restored on failure (Meshtastic
+    // station 0.12.7 behaviour; improvService() decides).
+    wifiSsid = ssid;
+    wifiPass = pass;
+    Serial.print(F("Improv: provisioning WiFi, SSID "));
+    Serial.println(wifiSsid); // SSID only, never the password
+    WiFi.disconnect();
+    webRunning = false;
+    wifiBegin();
+    improvProvisioning = true;
+    improvProvStartMs = millis();
+    return;
+  }
+  case 0x02: // request current state
+    improvSendState(improvCurrentState());
+    if (WiFi.status() == WL_CONNECTED)
+      improvSendUrlResult();
+    return;
+  case 0x03: { // device info; firmware name must match the flasher
+               // manifest name exactly
+    const char *strs[] = {"Meshtastic Scanner (T-LoRa Dual)", FW_REV,
+                          "ESP32-PICO-D4", "meshtoy"};
+    improvSendResult(0x03, strs, 4);
+    return;
+  }
+  case 0x04: { // scan networks: one result per network, then empty
+    wifiScanCollect();
+    for (int i = 0; i < scanNetCount; i++) {
+      char rssi[8];
+      snprintf(rssi, sizeof(rssi), "%d", scanNets[i].rssi);
+      const char *strs[] = {scanNets[i].ssid, rssi,
+                            scanNets[i].auth ? "YES" : "NO"};
+      improvSendResult(0x04, strs, 3);
+    }
+    improvSendResult(0x04, nullptr, 0);
+    return;
+  }
+  default:
+    improvSendError(0x02); // unknown RPC
+    return;
+  }
+}
+
+static void improvHandlePacket(uint8_t type, const uint8_t *data, uint8_t len)
+{
+  improvBootPending = false; // a client is talking; boot state is moot
+  improvSendError(0x00);     // every RPC starts from a clean error state
+  if (type != 0x03) {        // clients only ever send RPC commands
+    improvSendError(0x02);
+    return;
+  }
+  if (len < 2 || data[1] != len - 2) {
+    improvSendError(0x01); // invalid RPC framing
+    return;
+  }
+  improvHandleRpc(data[0], data + 2, len - 2);
+}
+
+// Parser: bytes are held only while they could still be an Improv
+// header/packet. A mismatch or a >1 s stall replays the held bytes
+// to serialDispatch() in order (so an SSID typed at the 'w' prompt
+// survives even if it starts with "IM..."), and the mismatching
+// byte is reprocessed fresh.
+static uint8_t improvBuf[265]; // 9 header + 255 data + 1 checksum
+static uint16_t improvLen = 0;
+static uint16_t improvExpected = 0; // total packet bytes, once known
+static uint32_t improvLastMs = 0;
+
+static void improvFlush()
+{
+  uint16_t n = improvLen;
+  improvLen = 0;
+  improvExpected = 0;
+  for (uint16_t i = 0; i < n; i++)
+    serialDispatch((char)improvBuf[i]);
+}
+
+static void improvFeed(uint8_t b)
+{
+  if (improvLen == 0) {
+    if (b == 'I') {
+      improvBuf[0] = b;
+      improvLen = 1;
+      improvLastMs = millis();
+    } else {
+      serialDispatch((char)b);
+    }
+    return;
+  }
+  improvLastMs = millis();
+  if (improvLen < 6) {
+    if (b == (uint8_t)"IMPROV"[improvLen]) {
+      improvBuf[improvLen++] = b;
+    } else {
+      improvFlush();
+      improvFeed(b); // reprocess fresh (may itself start a header)
+    }
+    return;
+  }
+  improvBuf[improvLen++] = b;
+  if (improvLen == 7 && improvBuf[6] != 0x01) {
+    // "IMPROV" but not version 1: typed text, not a packet. Replay
+    // the header, then reprocess the version byte fresh.
+    uint8_t v = improvBuf[6];
+    improvLen = 6;
+    improvFlush();
+    improvFeed(v);
+    return;
+  }
+  if (improvLen == 9)
+    improvExpected = 9 + improvBuf[8] + 1;
+  if (improvExpected && improvLen >= improvExpected) {
+    uint8_t sum = 0;
+    for (uint16_t i = 0; i + 1 < improvExpected; i++)
+      sum += improvBuf[i];
+    uint8_t type = improvBuf[7];
+    uint8_t dlen = improvBuf[8];
+    bool ok = sum == improvBuf[improvExpected - 1];
+    improvLen = 0;
+    improvExpected = 0;
+    if (ok)
+      improvHandlePacket(type, improvBuf + 9, dlen);
+    else
+      improvSendError(0x01); // framing sane, checksum wrong
+  }
+}
+
+// Non-blocking provisioning watch + boot state + parser stall flush.
+// Provisioning is bounded: success needs the new SSID connected
+// (after a grace period so a not-yet-dropped old connection cannot
+// fake it); failure at 25 s, or sooner on a definitive auth/no-SSID
+// status. Creds are saved (NVS + escrow) only on success; on
+// failure the previous creds are restored and reconnected, with
+// NVS and the escrow untouched (Meshtastic station 0.12.7).
+static void improvService()
+{
+  if (improvLen && millis() - improvLastMs > 1000)
+    improvFlush();
+  if (improvBootPending) {
+    if (WiFi.status() == WL_CONNECTED) {
+      improvBootPending = false;
+      improvSendState(0x04);
+    } else if ((int32_t)(millis() - improvBootDeadlineMs) >= 0) {
+      improvBootPending = false;
+      improvSendState(improvCurrentState());
+    }
+  }
+  if (improvProvisioning) {
+    uint32_t elapsed = millis() - improvProvStartMs;
+    wl_status_t st = WiFi.status();
+    if (elapsed > 1500 && st == WL_CONNECTED && WiFi.SSID() == wifiSsid) {
+      improvProvisioning = false;
+      improvOldSsid = "";
+      improvOldPass = "";
+      wifiPersist(); // NVS + meshtoy escrow, only once it works
+      improvSendState(0x04); // provisioned
+      improvSendUrlResult();
+      Serial.println(F("Improv: WiFi provisioned"));
+    } else if (elapsed > 25000 ||
+               (elapsed > 10000 &&
+                (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL))) {
+      improvProvisioning = false;
+      wifiSsid = improvOldSsid;
+      wifiPass = improvOldPass;
+      improvOldSsid = "";
+      improvOldPass = "";
+      WiFi.disconnect();
+      webRunning = false;
+      if (wifiSsid.length())
+        wifiBegin(); // back on the previous network
+      improvSendError(0x03); // unable to connect
+      improvSendState(0x02); // ready to retry
+      Serial.println(F("Improv: WiFi connect failed - previous "
+                       "credentials restored, ready to retry"));
+    }
+  }
 }
 
 // ---- Setup / loop ---------------------------------------------------------------------
@@ -3041,6 +3496,16 @@ void setup()
 
   loadSettings();
   adoptWifiCreds();
+  // Improv: announce state at boot (ESP Web Tools listens ~10 s
+  // after install). No credentials -> ready now; with credentials,
+  // improvService() announces provisioned once connected, or ready
+  // after 8 s if the saved network does not come up.
+  if (wifiSsid.length() == 0)
+    improvSendState(0x02);
+  else {
+    improvBootPending = true;
+    improvBootDeadlineMs = millis() + 8000;
+  }
 
   // The full preset -> channel-hash table, computed with Meshtastic's
   // generateHash (xorHash of the preset display name XOR xorHash of
@@ -3136,7 +3601,7 @@ void setup()
     wifiBegin();
   } else {
     Serial.println(F("WiFi: not configured — press w to set the "
-                     "dashboard credentials."));
+                     "dashboard credentials, or provision via Improv."));
   }
   lastStatsMs = millis();
 }
@@ -3144,39 +3609,12 @@ void setup()
 void loop()
 {
   dlService();
-  if (Serial.available()) {
-    char c = (char)Serial.read();
-    if (wifiPromptChar(c)) {
-      // consumed by the WiFi credential prompt
-    } else switch (c) {
-    case 's':
-      printStats();
-      break;
-    case 'a':
-      colorOn = !colorOn;
-      Serial.print(F("ANSI colour "));
-      Serial.println(colorOn ? F("ON") : F("OFF"));
-      break;
-    case 'w':
-      wifiPromptStart();
-      break;
-    case 'p':
-      prefs.begin("scanner", false);
-      prefs.putString("setpin", "1234");
-      prefs.end();
-      settingsPin = "1234";
-      sessionToken[0] = 0;
-      Serial.println(F("Web settings code reset to 1234; "
-                       "web sessions locked."));
-      break;
-    case 'h':
-      printHelp();
-      break;
-    default:
-      break;
-    }
-  }
-
+  improvService();
+  // Drain RX through the Improv parser; non-Improv bytes reach the
+  // command/'w'-prompt handler unchanged. Budget keeps a serial
+  // flood from starving the radios.
+  for (int budget = 128; budget > 0 && Serial.available(); budget--)
+    improvFeed((uint8_t)Serial.read());
   if (flag1) {
     flag1 = false;
     handleRx(radio1, kSide1, c1, "R1", 1);

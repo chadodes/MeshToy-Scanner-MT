@@ -1,6 +1,6 @@
 # Meshtastic Scanner — a MeshToys toy
 
-**Rev 0.1.3** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.3`
+**Rev 0.1.4** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.4`
 
 A **receive-only** scanning listener for the LilyGO T-LoRa Dual
 (ESP32-PICO-D4 + two LR1121 radios), forked from
@@ -14,20 +14,16 @@ identity of its own.
 Design spec: [SPEC.md](SPEC.md). Firmware project:
 [firmware/](firmware/) (PlatformIO, `pio run`).
 
-**Get the board:** [T-LoRa Dual at LilyGO](https://www.lilygo.cc/3cbm9h) — *affiliate link: buying through it supports this project at no extra cost to you.*
-
-**Board docs:** [LilyGO T-LoRa Dual wiki](https://wiki.lilygo.cc/products/t-lora-series/t-lora-dual/) — official pinout, specs, and schematic.
-
 ## Deliverables
 
 | File | What |
 |---|---|
-| `meshtastic-scanner-v0.1.3-app.bin` | App image (1,257,616 B) — OTA / /flash / marketplace installs |
-| `meshtastic-scanner-v0.1.3.bin` | Factory image (1,323,152 B) — serial first install / recovery, web flasher |
+| `meshtastic-scanner-v0.1.4-app.bin` | App image (1,263,072 B) — OTA / /flash / marketplace installs |
+| `meshtastic-scanner-v0.1.4.bin` | Factory image (1,328,608 B) — serial first install / recovery, web flasher |
 
 SHA-256:
-- app: `f398cb07794b3c0ac0b2c1b213e33a6419f2e1888cbdc412b2fbebc08469ffd6`
-- factory: `d8ef4dc870c7454865a542ca2d5525ca94d7a2d13a54203eeb0b41071736b484`
+- app: `b81bc4347060aeaf55a3fea6ee2a849b9074ba96760aca61919efaf6b8fbf41b`
+- factory: `31fe9679b6b78b8ceba2d8305148ff5e65945556719808dea4461026d622ae26`
 
 Partition profile `tlora-dual-1280` (partitions.bin MD5
 `a039c66cd3488176037b616b7595fe72` — identical to the Multipass
@@ -119,9 +115,17 @@ whatever firmware is switched in next can adopt them.
 |---|---|
 | `s` | Print scan state + counters + per-preset heard counts |
 | `a` | Toggle ANSI colour (off by default) |
-| `w` | Set WiFi credentials (also mirrors them into the escrow) |
+| `w` | WiFi setup: scan-and-pick list, or type an SSID (also mirrors into the escrow) |
 | `p` | Reset the web settings code to 1234 |
 | `h` | Help |
+
+**Improv Wi-Fi serial provisioning** is also accepted on the same
+wire (hand-rolled, as in the MeshCore scanner 0.1.3): the web
+flasher's Connect dialog can scan, provision, and Visit Device.
+Improv credentials are saved (NVS + escrow) only after a successful
+connect; a failed attempt restores the previous credentials
+(Meshtastic station 0.12.7 behaviour). The single-char commands and
+the `w` prompt keep working alongside it; lines end on CR or LF.
 
 LED: blink count = radio (1 or 2), green = packet received; one
 white blink at boot.
@@ -151,6 +155,20 @@ white blink at boot.
 Not in v0.1.0 (SPEC Stage D / later): catalog listing + web-flasher
 manifest for this toy, transmitting of any kind, custom channels or
 non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
+
+## Changes in 0.1.4
+
+- **Improv Wi-Fi serial provisioning + `w` scan-and-pick**,
+  completing the set from the Dec 22 station/scanner revs: `w`
+  scans and lists networks (number to pick, typed SSID for hidden
+  networks, empty to cancel, password masked), and the flasher's
+  Connect dialog can provision over Improv (device-info name
+  `Meshtastic Scanner (T-LoRa Dual)`, matching the manifest).
+  Improv creds save only after a successful connect, with the
+  previous creds restored on failure; `w` still saves immediately.
+  Settings, NVS keys, presets, PIN, marketplace/escrow/flash
+  behaviour unchanged. App 1,263,072 B (36,928 B under the
+  1,300,000 B cap).
 
 ## Changes in 0.1.3
 
@@ -196,4 +214,3 @@ PlatformIO project in `firmware/` (in this repo: `platformio.ini` +
 `src/main.cpp` at the root). RadioLib 7.8.1 is vendored under
 `firmware/lib/` in the author's tree and is not redistributed here —
 place a copy of RadioLib 7.8.1 in `lib/` before building.
-
