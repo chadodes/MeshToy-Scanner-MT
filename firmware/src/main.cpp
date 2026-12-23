@@ -40,6 +40,11 @@
     p  reset the web settings code to 1234
     h  print help
 
+  Rev 0.1.5: serial 'w' credentials are tried first and saved
+  (NVS + meshtoy escrow) only after a successful connect, like
+  Improv; on failure the previous credentials are restored and
+  reconnected, nothing bad persisted.
+
   Flash: factory image via the MeshToys web flasher (serial), an
   app image via the dashboard /flash back door, or over the air
   from the MeshToys marketplace once catalogued.
@@ -71,10 +76,10 @@
 // also keeps it linked. This is the ONLY occurrence of the full
 // marker string in the image.
 extern const char kMeshToyMarker[] __attribute__((used)) =
-    "meshtoy:meshtastic-scanner rev:0.1.4";
+    "meshtoy:meshtastic-scanner rev:0.1.5";
 
 // Firmware revision (this toy's own version, MeshToys catalog rev).
-#define FW_REV "0.1.4"
+#define FW_REV "0.1.5"
 static const char kToyId[] = "meshtastic-scanner";
 
 // ---- Pins ---------------------------------------------------------------
@@ -459,7 +464,8 @@ static String settingsPin = "1234";
 // per https://www.improv-wifi.com/serial/ (no library), mirroring
 // the MeshCore scanner 0.1.3; credential save/restore follows the
 // Meshtastic station 0.12.7 (see improvService()).
-static bool improvProvisioning = false;
+static bool improvProvisioning = false; // trial running (Improv/'w')
+static bool trialImprov = false;        // trial came from Improv RPC
 static uint32_t improvProvStartMs = 0;
 static bool improvBootPending = false;
 static uint32_t improvBootDeadlineMs = 0;
@@ -2983,8 +2989,8 @@ static void printHelp()
                    "p = reset web settings code to 1234, h = help"));
 }
 
-// Persist wifiSsid/wifiPass to the scanner NVS + meshtoy escrow
-// (as 'w' always has; Improv calls this only once a connect works).
+// Persist wifiSsid/wifiPass to the scanner NVS + meshtoy escrow.
+// Called only once a credential trial has connected.
 static void wifiPersist()
 {
   prefs.begin("scanner", false);
@@ -3079,11 +3085,32 @@ static String promptLine;
 static String npSsid;
 static char promptSwallow = 0; // paired terminator char to ignore
 
+// Start trying new creds (RAM only), from Improv or serial 'w'.
+// A retry mid-trial keeps the true restore point. Caller sends
+// Improv state 0x03 first if the trial came from Improv.
+// improvService() decides: save on connect, restore on failure.
+static void wifiTrialStart(const String &ssid, const String &pass,
+                           bool fromImprov)
+{
+  if (!improvProvisioning) {
+    improvOldSsid = wifiSsid;
+    improvOldPass = wifiPass;
+  }
+  wifiSsid = ssid;
+  wifiPass = pass;
+  improvProvisioning = true;
+  improvBootPending = false; // trial verdict announces the state
+  trialImprov = fromImprov;
+  improvProvStartMs = millis();
+  WiFi.disconnect();
+  webRunning = false;
+  wifiBegin();
+}
+
 static void wifiPromptStart()
 {
   if (improvProvisioning) {
-    Serial.println(F("Improv provisioning in progress - try 'w' again "
-                     "shortly"));
+    Serial.println(F("WiFi setup in progress - try 'w' again shortly"));
     return;
   }
   Serial.println(F("\nScanning for WiFi networks..."));
@@ -3174,20 +3201,13 @@ static void wifiPromptChar(char ch)
     Serial.print(F("Password: "));
     return;
   }
-  wifiSsid = npSsid;
-  wifiPass = promptLine;
-  promptLine = "";
   wifiPrompt = 0;
   promptSwallow = 0;
-  improvProvisioning = false; // serial setup supersedes any Improv attempt
-  improvOldSsid = "";
-  improvOldPass = "";
-  wifiPersist();
-  Serial.print(F("Saved. Connecting to "));
-  Serial.println(wifiSsid);
-  WiFi.disconnect();
-  webRunning = false;
-  wifiBegin();
+  Serial.print(F("Trying "));
+  Serial.print(npSsid);
+  Serial.println(F(" - saved only if it connects"));
+  wifiTrialStart(npSsid, promptLine, false);
+  promptLine = "";
 }
 
 // One non-Improv serial byte: prompt input or a single-char command.
@@ -3295,23 +3315,12 @@ static void improvHandleRpc(uint8_t cmd, const uint8_t *data, uint8_t len)
       pass += (char)data[2 + data[0] + i];
     wifiPrompt = 0; // provisioning supersedes a half-typed 'w' prompt
     promptSwallow = 0;
-    if (!improvProvisioning) { // keep the true restore point on a retry
-      improvOldSsid = wifiSsid;
-      improvOldPass = wifiPass;
-    }
     improvSendState(0x03); // provisioning, before the connect attempt
-    // RAM only for now: saved (NVS + escrow) only after a successful
-    // connect, previous creds restored on failure (Meshtastic
-    // station 0.12.7 behaviour; improvService() decides).
-    wifiSsid = ssid;
-    wifiPass = pass;
     Serial.print(F("Improv: provisioning WiFi, SSID "));
-    Serial.println(wifiSsid); // SSID only, never the password
-    WiFi.disconnect();
-    webRunning = false;
-    wifiBegin();
-    improvProvisioning = true;
-    improvProvStartMs = millis();
+    Serial.println(ssid); // SSID only, never the password
+    // RAM only for now: saved (NVS + escrow) only after a successful
+    // connect, previous creds restored on failure (improvService()).
+    wifiTrialStart(ssid, pass, true);
     return;
   }
   case 0x02: // request current state
@@ -3456,9 +3465,12 @@ static void improvService()
       improvOldSsid = "";
       improvOldPass = "";
       wifiPersist(); // NVS + meshtoy escrow, only once it works
-      improvSendState(0x04); // provisioned
-      improvSendUrlResult();
-      Serial.println(F("Improv: WiFi provisioned"));
+      if (trialImprov) {
+        improvSendState(0x04); // provisioned
+        improvSendUrlResult();
+      }
+      Serial.print(F("WiFi saved: "));
+      Serial.println(wifiSsid);
     } else if (elapsed > 25000 ||
                (elapsed > 10000 &&
                 (st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL))) {
@@ -3471,10 +3483,12 @@ static void improvService()
       webRunning = false;
       if (wifiSsid.length())
         wifiBegin(); // back on the previous network
-      improvSendError(0x03); // unable to connect
-      improvSendState(0x02); // ready to retry
-      Serial.println(F("Improv: WiFi connect failed - previous "
-                       "credentials restored, ready to retry"));
+      if (trialImprov) {
+        improvSendError(0x03); // unable to connect
+        improvSendState(0x02); // ready to retry
+      }
+      Serial.println(F("WiFi connect failed - previous credentials "
+                       "restored, nothing saved"));
     }
   }
 }
