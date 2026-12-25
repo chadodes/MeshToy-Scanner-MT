@@ -1,6 +1,6 @@
 # Meshtastic Scanner — a MeshToys toy
 
-**Rev 0.1.4** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.4`
+**Rev 0.1.5** · Toy id `meshtastic-scanner` · Marker `meshtoy:meshtastic-scanner rev:0.1.5`
 
 A **receive-only** scanning listener for the LilyGO T-LoRa Dual
 (ESP32-PICO-D4 + two LR1121 radios), forked from
@@ -14,16 +14,30 @@ identity of its own.
 Design spec: [SPEC.md](SPEC.md). Firmware project:
 [firmware/](firmware/) (PlatformIO, `pio run`).
 
+**Get the board:** [T-LoRa Dual at LilyGO](https://www.lilygo.cc/3cbm9h) — *affiliate link: buying through it supports this project at no extra cost to you.*
+
+**Board docs:** [LilyGO T-LoRa Dual wiki](https://wiki.lilygo.cc/products/t-lora-series/t-lora-dual/) — official pinout, specs, and schematic.
+
+<!-- TODO screenshot: docs/images/dashboard-scan-checklist-terminal.png
+     Exact shot: dashboard at http://meshtoy.local, Settings unlocked,
+     both Scanner cards visible with the 16-preset checkbox grid
+     (a few presets checked per radio, differing between radios),
+     live state lines showing one radio SCANNING and ideally one in
+     HOLD, and the Live Traffic terminal below showing decoded lines
+     tagged [R1 <Preset>] / [R2 <Preset>]. No SSID, LAN IP, node
+     names/positions you don't want public, or settings code in frame. -->
+![Dashboard: per-radio preset checklists and the live terminal with [R1]/[R2] preset tags](docs/images/dashboard-scan-checklist-terminal.png)
+
 ## Deliverables
 
 | File | What |
 |---|---|
-| `meshtastic-scanner-v0.1.4-app.bin` | App image (1,263,072 B) — OTA / /flash / marketplace installs |
-| `meshtastic-scanner-v0.1.4.bin` | Factory image (1,328,608 B) — serial first install / recovery, web flasher |
+| `meshtastic-scanner-v0.1.5-app.bin` | App image (1,263,008 B) — OTA / /flash / marketplace installs |
+| `meshtastic-scanner-v0.1.5.bin` | Factory image (1,328,544 B) — serial first install / recovery, web flasher |
 
 SHA-256:
-- app: `b81bc4347060aeaf55a3fea6ee2a849b9074ba96760aca61919efaf6b8fbf41b`
-- factory: `31fe9679b6b78b8ceba2d8305148ff5e65945556719808dea4461026d622ae26`
+- app: `aafb99ac3a274afeb0cce0237a752ed17ede7e4d3c3a2fe50e848d8bee3bf9bb`
+- factory: `00080deb470087cfd6b0a3a30f8604a4bcf8996ea5582ceb693f0f92937cb6ff`
 
 Partition profile `tlora-dual-1280` (partitions.bin MD5
 `a039c66cd3488176037b616b7595fe72` — identical to the Multipass
@@ -97,6 +111,14 @@ differ, so the radios never actually confuse them.
   locked — the stats, terminal, `/json`, `/log` and `/noise` stay
   open.
 
+<!-- TODO screenshot: docs/images/per-preset-stats.png
+     Exact shot: close crop of one Scanner card's preset grid after
+     some traffic has been heard, showing per-preset stats
+     (packets heard, last heard, last RSSI/SNR) populated on at
+     least two presets and the noise-floor history graph above it.
+     No SSID, LAN IP, or settings code in frame. -->
+![Per-preset heard stats and noise-floor history in a Scanner card](docs/images/per-preset-stats.png)
+
 All scanner settings and the WiFi credentials live in NVS
 namespace **`scanner`** (keys `wssid`/`wpass`, `en1`/`en2` masks,
 `dwell`/`hold`/`maxhold`, `rxbst1`/`rxbst2`, `setpin`). The
@@ -115,46 +137,61 @@ whatever firmware is switched in next can adopt them.
 |---|---|
 | `s` | Print scan state + counters + per-preset heard counts |
 | `a` | Toggle ANSI colour (off by default) |
-| `w` | WiFi setup: scan-and-pick list, or type an SSID (also mirrors into the escrow) |
+| `w` | WiFi setup: scan-and-pick list, or type an SSID (saved only after a successful connect — see below) |
 | `p` | Reset the web settings code to 1234 |
 | `h` | Help |
 
 **Improv Wi-Fi serial provisioning** is also accepted on the same
-wire (hand-rolled, as in the MeshCore scanner 0.1.3): the web
-flasher's Connect dialog can scan, provision, and Visit Device.
-Improv credentials are saved (NVS + escrow) only after a successful
-connect; a failed attempt restores the previous credentials
-(Meshtastic station 0.12.7 behaviour). The single-char commands and
-the `w` prompt keep working alongside it; lines end on CR or LF.
+wire (hand-rolled): the MeshToys web flasher's Connect dialog can
+scan, provision, and Visit Device. Since 0.1.5 **both** provisioning
+paths — Improv and the serial `w` prompt — try the new credentials
+first and save them (NVS + escrow) only after a successful connect;
+a wrong password restores and reconnects the previous credentials,
+and nothing bad is persisted (on first boot, nothing is persisted).
+The single-char commands and the `w` prompt keep working alongside
+Improv; lines end on CR or LF.
 
 LED: blink count = radio (1 or 2), green = packet received; one
 white blink at boot.
 
 ## Flash routes
 
-- **First install / recovery:** the factory bin over serial
-  (esptool at `0x0`), or the MeshToys web flasher at
-  meshtoys.shop/flash.html once this toy is catalogued there.
+- **First install / recovery:** the MeshToys web flasher at
+  [meshtoys.shop/flash.html](https://meshtoys.shop/flash.html)
+  (this toy is catalogued there; Improv provisioning runs right
+  after flashing), or the factory bin over serial (esptool at
+  `0x0`).
 - **App updates:** the dashboard **/flash** back-door page
   (settings-code gated) writes an app image straight into the idle
   slot; boot it with **Switch**.
-- **Marketplace:** once listed in `toys.json`, any MeshToys base
-  (stations, companion, this scanner) can download, verify and
-  install it over the air, fully offline after the download.
+- **Marketplace:** listed in the MeshToys catalog (`toys.json`);
+  any MeshToys firmware (stations, companion, scanners,
+  repeater+companion) can download, verify and install it over
+  the air, fully offline after the download.
 
-## Scope of this rev (Stages A–C of the SPEC)
+## Scope
 
-- **A — scan engine:** per-radio preset lists, dwell/hold timers,
+- **Scan engine:** per-radio preset lists, dwell/hold timers,
   terminal output with `[Rn Preset]` tags, boot-time hash table.
-- **B — dashboard:** checkbox cards, live state, per-preset stats,
+- **Dashboard:** checkbox cards, live state, per-preset stats,
   settings (dwell, hold, max-hold, RX boost) behind the PIN.
-- **C — MeshToys citizenship:** marketplace with direct-to-slot
+- **MeshToys citizenship:** marketplace with direct-to-slot
   downloads, §6.9 running-toy callout, §6.7 credential escrow,
-  §6.8 /flash page, `meshtoy.local` hostname, offline Switch.
+  §6.8 /flash page, `meshtoy.local` hostname, offline Switch,
+  Improv + serial WiFi provisioning with save-after-connect.
 
-Not in v0.1.0 (SPEC Stage D / later): catalog listing + web-flasher
-manifest for this toy, transmitting of any kind, custom channels or
-non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
+Deliberately not included: transmitting of any kind, custom
+channels or non-default PSKs, MQTT/Home Assistant. For MeshCore
+traffic there is a sibling toy, the MeshCore Scanner.
+
+## Changes in 0.1.5
+
+- **Serial `w` save-after-connect:** credentials entered at the
+  `w` prompt are now tried first and saved (NVS + `meshtoy`
+  escrow) only after a successful connect, exactly like Improv.
+  A wrong password restores and reconnects the previous
+  credentials; nothing bad is persisted. App 1,263,008 B
+  (36,992 B under the 1,300,000 B cap).
 
 ## Changes in 0.1.4
 
@@ -165,10 +202,9 @@ non-default PSKs, MQTT/Home Assistant, a MeshCore sibling scanner.
   Connect dialog can provision over Improv (device-info name
   `Meshtastic Scanner (T-LoRa Dual)`, matching the manifest).
   Improv creds save only after a successful connect, with the
-  previous creds restored on failure; `w` still saves immediately.
-  Settings, NVS keys, presets, PIN, marketplace/escrow/flash
-  behaviour unchanged. App 1,263,072 B (36,928 B under the
-  1,300,000 B cap).
+  previous creds restored on failure (`w` still saved immediately
+  in this rev — superseded by 0.1.5). Settings, NVS keys, presets,
+  PIN, marketplace/escrow/flash behaviour unchanged.
 
 ## Changes in 0.1.3
 
